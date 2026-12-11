@@ -22,8 +22,8 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// torn down per thread, and two at once are not documented to work).
 static THREAD: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
 
-/// Windows' display number from a monitor's device name ("\\.\DISPLAY2" = 2), the number
-/// Settings > Display shows in most setups.
+/// Windows' display number from a monitor's device name ("\\.\DISPLAY2" = 2). `monitors` sorts by
+/// it and renumbers 1..n, so gaps (DISPLAY1, 3, 4) become 1, 2, 3.
 fn number(device: &str) -> Option<u32> {
     device.strip_prefix(r"\\.\DISPLAY")?.parse().ok()
 }
@@ -44,8 +44,15 @@ pub(crate) fn monitors() -> Vec<(u32, [i32; 4], bool)> {
             1
         }
     }
-    let mut all = Vec::new();
+    let mut all: Vec<(u32, [i32; 4], bool)> = Vec::new();
     unsafe { EnumDisplayMonitors(null_mut(), null_mut(), Some(each), &mut all as *mut _ as LPARAM) };
+    // Windows' \\.\DISPLAY# names can have gaps (e.g. DISPLAY1, DISPLAY3, DISPLAY4) while Settings > Display
+    // numbers active monitors sequentially (1, 2, 3...). Sort by DISPLAY# and renumber 1..=len so every
+    // active monitor is reachable by "show monitor <n>" / "move <app> to monitor <n>".
+    all.sort_by_key(|m| m.0);
+    for (idx, m) in all.iter_mut().enumerate() {
+        m.0 = idx as u32 + 1;
+    }
     all
 }
 

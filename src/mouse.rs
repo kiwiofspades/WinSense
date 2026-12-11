@@ -25,7 +25,7 @@ const R2: u8 = 0x08;
 /// Shared with the tray menu: the touchpad switch (the long press and the menu change the same
 /// one), `WAKE` = the menu asks to switch to the full report now, and `STATE`
 /// = 0 no DualSense, 1 waiting for a touchpad click, 2 running.
-pub static TOUCH_ON: AtomicBool = AtomicBool::new(true);
+pub static TOUCH_ON: AtomicBool = AtomicBool::new(false);
 pub static WAKE: AtomicBool = AtomicBool::new(false);
 pub static STATE: AtomicU8 = AtomicU8::new(0);
 
@@ -75,7 +75,7 @@ pub struct Mouse {
 
 impl Mouse {
     pub fn new() -> Mouse {
-        Mouse { touch_on: true, finger: None, pad: None, trig: [false; 2], trig_last: [false; 2], down: [false; 2], press: None, switched: false, click: false, couch: false }
+        Mouse { touch_on: false, finger: None, pad: None, trig: [false; 2], trig_last: [false; 2], down: [false; 2], press: None, switched: false, click: false, couch: false }
     }
 
     /// Let go of every held mouse button (controller gone, program ending).
@@ -266,6 +266,8 @@ mod tests {
     #[test]
     fn touch_moves_only_while_the_same_finger_stays() {
         let mut m = Mouse::new();
+        assert!(!m.touch_on, "touchpad mouse is off by default");
+        m.touch_on = true;
         assert_eq!(m.step(&st(0, [Some((1, 100, 100)), None], [0; 3], 0)), vec![]);
         assert_eq!(m.step(&st(0, [Some((1, 110, 95)), None], [0; 3], TICK)), vec![Act::Move(10, -5)]);
         // Lifted: nothing, and the next touch somewhere else does not jump.
@@ -278,6 +280,7 @@ mod tests {
     #[test]
     fn clicks_and_mode_switches() {
         let mut m = Mouse::new();
+        m.touch_on = true;
         let one = [Some((1, 500, 500)), None];
         let two = [Some((1, 500, 500)), Some((2, 900, 500))];
         assert_eq!(m.step(&st(PAD_CLICK, one, [0; 3], 0)), vec![Act::Button { right: false, down: true }]);
@@ -313,6 +316,7 @@ mod tests {
     #[test]
     fn triggers_click_only_when_armed() {
         let mut m = Mouse::new();
+        m.touch_on = true;
         let st1 = |b1: u8, touch, i: u32| ds::State { buttons: [8, b1, 0], touch, imu: Some(([0; 3], [0; 3], i * TICK)), ..Default::default() };
         let finger = [Some((1, 500, 500)), None];
         // No finger: R2 is the game's.

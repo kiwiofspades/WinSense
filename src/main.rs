@@ -115,6 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cmd == "mouse" && args.iter().all(|a| a == "--dry" || a.parse::<u64>().is_ok()) {
         // Runs until closed, or for the given seconds (tests: the end lets go of any held button).
         let stop = std::sync::atomic::AtomicBool::new(false);
+        mouse::TOUCH_ON.store(true, std::sync::atomic::Ordering::Relaxed); // the command is the touchpad mouse
         let secs = args.iter().find_map(|a| a.parse::<u64>().ok());
         std::thread::scope(|scope| {
             scope.spawn(|| mouse::run(&stop, args.iter().any(|a| a == "--dry")));

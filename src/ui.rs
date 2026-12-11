@@ -680,9 +680,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         Ctl::Seg(t) if k != m.kind[t] => m.pick(t, k),
                         Ctl::Seg(_) => {}
                         Ctl::Slider(t, i) => {
-                            m.drag = Some(c);
-                            let r = m.range(t, i).map(|(_, lo, hi)| (lo, hi)).unwrap();
-                            m.set(t, i, value_at(t, i, p.0, r));
+                            if let Some((_, lo, hi)) = m.range(t, i) {
+                                m.drag = Some(c);
+                                m.set(t, i, value_at(t, i, p.0, (lo, hi)));
+                            }
                         }
                     }
                 });
@@ -697,9 +698,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             let p = point(l);
             let redraw = MODEL.with_borrow_mut(|m| {
                 if let Some(Ctl::Slider(t, i)) = m.drag {
-                    let r = m.range(t, i).map(|(_, lo, hi)| (lo, hi)).unwrap();
+                    let Some((_, lo, hi)) = m.range(t, i) else {
+                        m.drag = None;
+                        return None;
+                    };
                     let before = m.v[t][i];
-                    m.set(t, i, value_at(t, i, p.0, r));
+                    m.set(t, i, value_at(t, i, p.0, (lo, hi)));
                     return Some(before != m.v[t][i]);
                 }
                 let now = hit(m, p);

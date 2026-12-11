@@ -39,6 +39,7 @@ const ID_MICLIGHT: usize = 10;
 const ID_BUZZ: usize = 11;
 const ID_UPDATE: usize = 12;
 const ID_HANDS: usize = 13;
+const ID_PAD: usize = 14;
 /// WinSense's own settings (per user), DWORDs: `IdleOff` = "Turn off when idle" is ticked,
 /// `SoundHaptics` = "Game sound as haptics" is ticked, `Couch` = "Couch mode" is ticked,
 /// `MicLight` = "Mute light follows PC mic", `Buzz` = "Buzz on notifications",
@@ -56,8 +57,12 @@ static STOP: AtomicBool = AtomicBool::new(false);
 /// The real tray: hand a plugged-in controller over to the cable, switch an idle one off, keep
 /// settings in the registry (off in dry runs and tests: those act on the controller or on the user's settings).
 static WIRED: AtomicBool = AtomicBool::new(false);
-/// "Hands off the controller while a game is in front" (src/port.rs `hold`): off unless ticked.
-static HANDS_ON: AtomicBool = AtomicBool::new(false);
+/// "Hands off the controller while a game is in front" (src/port.rs `hold`): on by default so games keep full control.
+static HANDS_ON: AtomicBool = AtomicBool::new(true);
+/// "Virtual Xbox controller (XInput)" (src/pad.rs ViGEmBus bridge): off unless ticked.
+static PAD_ON: AtomicBool = AtomicBool::new(false);
+static PAD: Mutex<Option<crate::pad::Pad>> = Mutex::new(None);
+static WORKER_TX: Mutex<Option<std::sync::mpsc::Sender<ui::Msg>>> = Mutex::new(None);
 /// "Turn off when idle": off unless ticked.
 static IDLE_ON: AtomicBool = AtomicBool::new(false);
 static POWER: Mutex<(power::Warn, power::IdleOff)> = Mutex::new((power::Warn(false), power::IdleOff(false)));
@@ -98,7 +103,7 @@ pub fn claim() -> Option<HANDLE> {
 /// The app icon from the exe's resources (drawn by build.rs) at the size Windows wants.
 pub fn icon(small: bool) -> HICON {
     let (cx, cy) = if small { (SM_CXSMICON, SM_CYSMICON) } else { (SM_CXICON, SM_CYICON) };
-    unsafe { LoadImageW(GetModuleHandleW(null()), 1 as PCWSTR, IMAGE_ICON, GetSystemMetrics(cx), GetSystemMetrics(cy), LR_DEFAULTCOLOR) as HICON }
+    unsafe { LoadImageW(GetModuleHandleW(null()), 1 as PCWSTR, IMAGE_ICON, GetSystemMetrics(cx), GetSystemMetrics(cy), LR_DEFAULTCOLOR | LR_SHARED) as HICON }
 }
 
 /// Let popup menus follow Windows' dark mode (uxtheme ordinals 135 SetPreferredAppMode and
@@ -185,11 +190,36 @@ fn notify(h: HWND, msg: NOTIFY_ICON_MESSAGE, info: Option<&str>) -> bool {
     ok
 }
 
+/// Plug in the virtual Xbox pad; game rumble goes to the worker as `Msg::Game`.
+fn start_pad() -> Result<(), String> {
+    let mut slot = PAD.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_some() {
+        return Ok(());
+    }
+    let tx = WORKER_TX.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let pad = crate::pad::Pad::start(move |m| {
+        if let Some(tx) = &tx {
+            let _ = tx.send(ui::Msg::Game(m));
+        }
+    })?;
+    *slot = Some(pad);
+    Ok(())
+}
+
+fn stop_pad() {
+    PAD.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(tx) = WORKER_TX.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = tx.send(ui::Msg::Game([0, 0]));
+    }
+}
+
 /// Once a second: put the icon in the tray if it is not there yet (at logon the taskbar may
 /// not be ready), keep the tip in step with the mouse and the battery, warn when the battery is
 /// low, and switch an idle controller off if that is ticked.
 fn tick(h: HWND) {
-    crate::port::hold(HANDS_ON.load(Ordering::Relaxed) && crate::couch::gate());
+    // Not while a mod is connected or game sound as haptics is ticked: both are asked for in games.
+    let wanted = power::MODS.load(Ordering::Relaxed) > 0 || crate::sound::ON.load(Ordering::Relaxed) || PAD_ON.load(Ordering::Relaxed);
+    crate::port::hold(HANDS_ON.load(Ordering::Relaxed) && !wanted && crate::couch::gate());
     let in_use = ui::RELEASED.load(Ordering::Relaxed) || power::MODS.load(Ordering::Relaxed) > 0 || power::EFFECT.load(Ordering::Relaxed) || crate::sound::ACTIVE.load(Ordering::Relaxed);
     let (low, idle) = {
         let mut p = POWER.lock().unwrap();
@@ -352,9 +382,14 @@ fn set_dword(name: PCWSTR, v: u32) -> u32 {
 }
 
 fn dword(name: PCWSTR) -> u32 {
+    dword_or(name, 0)
+}
+
+/// The DWORD, or `default` when it was never written.
+fn dword_or(name: PCWSTR, default: u32) -> u32 {
     let (mut v, mut size) = (0u32, 4u32);
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, SETTINGS_KEY, name, RRF_RT_REG_DWORD, null_mut(), &mut v as *mut u32 as _, &mut size) };
-    v
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, SETTINGS_KEY, name, RRF_RT_REG_DWORD, null_mut(), &mut v as *mut u32 as _, &mut size) };
+    if r == 0 { v } else { default }
 }
 
 /// The Bluetooth addresses of the connected DualSenses: (by Bluetooth, by cable). Bluetooth: the
@@ -450,6 +485,7 @@ fn show_menu(h: HWND) {
         item(MF_STRING, ID_SCREEN, "Trigger test screen");
         item(MF_STRING | check(mouse::TOUCH_ON.load(Ordering::Relaxed)), ID_TOUCH, "Touchpad mouse");
         item(MF_STRING | check(crate::couch::ON.load(Ordering::Relaxed)), ID_COUCH, "Couch mode");
+        item(MF_STRING | check(PAD_ON.load(Ordering::Relaxed)), ID_PAD, "Virtual Xbox controller (XInput)");
         item(MF_STRING | check(crate::sound::ON.load(Ordering::Relaxed)), ID_SOUND, "Game sound as haptics");
         item(MF_STRING | check(crate::desk::LIGHT_ON.load(Ordering::Relaxed)), ID_MICLIGHT, "Mute light follows PC mic");
         item(MF_STRING | check(crate::desk::BUZZ_ON.load(Ordering::Relaxed)), ID_BUZZ, "Buzz on notifications");
@@ -484,6 +520,32 @@ fn command(h: HWND, id: usize) {
         ID_BUZZ => _ = remembered(&crate::desk::BUZZ_ON, w!("Buzz"), "Buzz on notifications"),
         ID_COUCH => _ = remembered(&crate::couch::ON, w!("Couch"), "Couch mode"),
         ID_HANDS => _ = remembered(&HANDS_ON, w!("HandsOff"), "Hands off the controller while a game is in front"),
+        ID_PAD => {
+            let want = !PAD_ON.load(Ordering::Relaxed);
+            if want {
+                if DRY.load(Ordering::Relaxed) || !WIRED.load(Ordering::Relaxed) {
+                    PAD_ON.store(true, Ordering::Relaxed);
+                } else {
+                    match start_pad() {
+                        Ok(()) => {
+                            PAD_ON.store(true, Ordering::Relaxed);
+                            let _ = set_dword(w!("PadBridge"), 1);
+                            crate::port::hold(false);
+                        }
+                        Err(err) => {
+                            PAD_ON.store(false, Ordering::Relaxed);
+                            notify(h, NIM_MODIFY, Some(&format!("Virtual Xbox controller could not start: {err}")));
+                        }
+                    }
+                }
+            } else {
+                stop_pad();
+                PAD_ON.store(false, Ordering::Relaxed);
+                if WIRED.load(Ordering::Relaxed) {
+                    let _ = set_dword(w!("PadBridge"), 0);
+                }
+            }
+        }
         ID_SOUND => {
             remembered(&crate::sound::ON, w!("SoundHaptics"), "Game sound as haptics");
             crate::port::poke(); // the haptic thread starts or stops listening
@@ -603,7 +665,11 @@ pub fn run(dry: bool) {
     if !dry {
         crate::sound::ON.store(setting(w!("SoundHaptics")), Ordering::Relaxed); // before the haptic thread starts
     }
+    if dry {
+        HANDS_ON.store(false, Ordering::Relaxed); // a hidden self-test must not go quiet over the user's game
+    }
     let (tx, worker) = ui::start(dry);
+    *WORKER_TX.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
     let desk = tx.clone();
     crate::port::start(tx, dry); // mods' lines reach the worker (src/port.rs); Quit lets go of it
     let mouse = std::thread::spawn(move || mouse::run(&STOP, dry));
@@ -611,7 +677,7 @@ pub fn run(dry: bool) {
     if !dry {
         crate::desk::LIGHT_ON.store(setting(w!("MicLight")), Ordering::Relaxed);
         crate::desk::BUZZ_ON.store(setting(w!("Buzz")), Ordering::Relaxed);
-        HANDS_ON.store(setting(w!("HandsOff")), Ordering::Relaxed);
+        HANDS_ON.store(dword_or(w!("HandsOff"), 1) != 0, Ordering::Relaxed); // on until unticked
     }
     let desk = std::thread::spawn(move || crate::desk::run(&STOP, desk, dry)); // mic light and notification buzz
     ICON.store(icon(true), Ordering::Relaxed);
@@ -625,6 +691,9 @@ pub fn run(dry: bool) {
             IDLE_ON.store(setting(w!("IdleOff")), Ordering::Relaxed);
             crate::couch::ON.store(setting(w!("Couch")), Ordering::Relaxed);
             WIRED.store(true, Ordering::Relaxed);
+            if setting(w!("PadBridge")) {
+                PostMessageW(h, WM_COMMAND, ID_PAD, 0); // from the loop: a failure shows its balloon
+            }
             SetTimer(h, TIMER_WIRED, 1500, None); // already on both when the tray starts
         }
         let mut msg: MSG = std::mem::zeroed();
@@ -634,6 +703,9 @@ pub fn run(dry: bool) {
         }
     }
     STOP.store(true, Ordering::Relaxed);
+    stop_pad();
+    PAD_ON.store(false, Ordering::Relaxed);
+    WORKER_TX.lock().unwrap_or_else(|e| e.into_inner()).take();
     let _ = mouse.join(); // lets go of a held mouse button
     crate::show::close(); // a monitor copy left open: closed, the cursor back on the main monitor
     unsafe { DestroyWindow(keys) };
@@ -710,13 +782,18 @@ mod tests {
     #[test]
     fn desk_switches_are_off_until_ticked() {
         let h = window();
-        for (id, flag) in [(ID_MICLIGHT, &crate::desk::LIGHT_ON), (ID_BUZZ, &crate::desk::BUZZ_ON), (ID_HANDS, &HANDS_ON)] {
+        for (id, flag) in [(ID_MICLIGHT, &crate::desk::LIGHT_ON), (ID_BUZZ, &crate::desk::BUZZ_ON)] {
             assert!(!flag.load(Ordering::Relaxed), "off by default");
             unsafe { SendMessageW(h, WM_COMMAND, id, 0) };
             assert!(flag.load(Ordering::Relaxed));
             unsafe { SendMessageW(h, WM_COMMAND, id, 0) };
             assert!(!flag.load(Ordering::Relaxed));
         }
+        assert!(HANDS_ON.load(Ordering::Relaxed), "hands-off is on by default");
+        unsafe { SendMessageW(h, WM_COMMAND, ID_HANDS, 0) };
+        assert!(!HANDS_ON.load(Ordering::Relaxed));
+        unsafe { SendMessageW(h, WM_COMMAND, ID_HANDS, 0) };
+        assert!(HANDS_ON.load(Ordering::Relaxed));
         unsafe { DestroyWindow(h) };
     }
 

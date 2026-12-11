@@ -28,10 +28,10 @@ It is one exe of about 1.5 MB. It needs no installer, no .NET, and no Visual C++
 - **Mod port**: a named pipe that takes one text line per game event, so a mod in any language can
   set triggers, rumble, haptics, lights and sounds. See [docs/modding.md](docs/modding.md).
 
-On from the start: the touchpad mouse, voice commands on hold-Mute, the mod port, the low-battery
-balloon and the daily update check. Off until you tick them in the tray menu: couch mode, game
-sound as haptics, the mute light, the notification buzz, "Hands off the controller while a game is
-in front", turn off when idle and start with Windows.
+On from the start: voice commands on hold-Mute, the mod port, the low-battery balloon, the daily
+update check and "Hands off the controller while a game is in front". Off until you turn them on:
+the touchpad mouse (long press on the touchpad), couch mode, the virtual Xbox controller, game sound
+as haptics, the mute light, the notification buzz, turn off when idle and start with Windows.
 
 ## Install
 
@@ -53,16 +53,16 @@ you can check that your download matches.
 2. Start WinSense. The tray menu's first line says whether a controller is connected.
 3. Open **Trigger test screen** from the tray menu, pick an effect and squeeze the trigger.
    Closing that window switches every effect off again.
-4. Slide a finger on the touchpad to move the cursor. On the cable this works at once. Over
-   Bluetooth, first press the touchpad down and keep it down, finger still, for about 0.6 seconds;
-   a chime confirms. The same long press later switches the touchpad mouse off and on.
+4. To use the touchpad as a mouse, press it down and keep it down, finger still, for about 0.6
+   seconds (over Bluetooth a chime confirms), then slide a finger to move the cursor. The same long
+   press switches it off again.
 
 The [user guide](docs/guide.md) explains every menu item, button and voice command.
 
 ## What else you might need
 
 - **Nothing else**, for everything above.
-- **ViGEmBus**, only for the optional virtual Xbox 360 pad (`winsense ui --pad`). Most players do
+- **ViGEmBus**, only for the optional virtual Xbox controller (tray menu). Most players do
   not need it: games that know the DualSense, Steam, and the features above all use the real
   controller. ViGEmBus is retired but still works; its last setup is version 1.22.0.
 

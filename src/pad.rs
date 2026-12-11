@@ -13,7 +13,7 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::*;
-use windows_sys::Win32::System::Threading::CreateEventW;
+use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent};
 use windows_sys::core::GUID;
 
 const BUS: GUID = GUID::from_u128(0x96E42B22_F5E9_42F8_B043_ED0F932F014F);
@@ -68,19 +68,44 @@ impl Bus {
 
     /// One request; with `reply` the driver writes its answer back into `buf`. Err = Win32 error.
     fn ioctl(&self, code: u32, buf: &mut [u8], reply: bool) -> Result<(), u32> {
-        unsafe {
-            let h = self.0 as HANDLE;
-            let mut ov: OVERLAPPED = std::mem::zeroed();
-            ov.hEvent = CreateEventW(null(), 1, 0, null());
-            if ov.hEvent.is_null() {
-                return Err(GetLastError());
+        struct Ev(HANDLE);
+        impl Drop for Ev {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe { CloseHandle(self.0) };
+                }
             }
-            let (mut n, p) = (0u32, buf.as_mut_ptr());
-            let ok = DeviceIoControl(h, code, p as _, buf.len() as u32, if reply { p as _ } else { null_mut() }, if reply { buf.len() as u32 } else { 0 }, &mut n, &mut ov);
-            let r = if (ok != 0 || GetLastError() == ERROR_IO_PENDING) && GetOverlappedResult(h, &ov, &mut n, 1) != 0 { Ok(()) } else { Err(GetLastError()) };
-            CloseHandle(ov.hEvent);
-            r
         }
+        thread_local! {
+            static EVENT: std::cell::RefCell<Option<Ev>> = const { std::cell::RefCell::new(None) };
+        }
+        EVENT.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let ev = match slot.as_ref() {
+                Some(e) => e.0,
+                None => {
+                    let h = unsafe { CreateEventW(null(), 1, 0, null()) };
+                    if h.is_null() {
+                        return Err(unsafe { GetLastError() });
+                    }
+                    *slot = Some(Ev(h));
+                    h
+                }
+            };
+            unsafe {
+                ResetEvent(ev);
+                let h = self.0 as HANDLE;
+                let mut ov: OVERLAPPED = std::mem::zeroed();
+                ov.hEvent = ev;
+                let (mut n, p) = (0u32, buf.as_mut_ptr());
+                let ok = DeviceIoControl(h, code, p as _, buf.len() as u32, if reply { p as _ } else { null_mut() }, if reply { buf.len() as u32 } else { 0 }, &mut n, &mut ov);
+                if (ok != 0 || GetLastError() == ERROR_IO_PENDING) && GetOverlappedResult(h, &ov, &mut n, 1) != 0 {
+                    Ok(())
+                } else {
+                    Err(GetLastError())
+                }
+            }
+        })
     }
 
     /// Plug in an Xbox 360 pad (045E:028E) on the first free serial (1-16, never 0) and wait

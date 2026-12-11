@@ -332,6 +332,9 @@ fn hear(pcm: &[u8], phrases: &[String]) -> windows::core::Result<Option<(String,
                 if id != SPEI_RECOGNITION.0 && id != SPEI_FALSE_RECOGNITION.0 {
                     continue;
                 }
+                if ev.lParam.0 == 0 {
+                    continue;
+                }
                 let result = ISpRecoResult::from_raw(ev.lParam.0 as _); // takes the event's reference
                 if id == SPEI_RECOGNITION.0 {
                     let mut text = PWSTR::null();

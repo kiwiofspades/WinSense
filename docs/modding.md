@@ -42,7 +42,7 @@ After `hello`, WinSense writes lines back to your connection only, each ending i
 
 | Line | When |
 |---|---|
-| `winsense <version> proto <n> caps <list>` | the answer to `hello`, for example `winsense 0.18.0 proto 1 caps triggers,curve,rumble,haptic,stream,lights,players,sound,release,events,ack` |
+| `winsense <version> proto <n> caps <list>` | the answer to `hello`, for example `winsense 0.18.0 proto 1 caps triggers,curve,rumble,haptic,stream,lights,players,sound,release,events,ack,couch` |
 | `pad <id> connected usb` or `pad <id> connected bt [full]` | for each controller at `hello`, and when one connects. `full`: over Bluetooth it is on the long report, which its lights, triggers and haptics need; WinSense's first write switches it |
 | `pad <id> full` | a Bluetooth controller just switched to the long report |
 | `pad <id> gone` | it disconnected, or WinSense could not open it again after a failed write |
@@ -200,14 +200,32 @@ reclaim
   rumble, lights), since the game may have changed it. If WinSense had sent nothing before and
   nothing changed meanwhile, it stays quiet.
 - Several clients can hold it at once; it is free again once all have let go. The tray item
-  "Hands off the controller while a game is in front" holds it the same way for games that never
-  open the pipe.
+  "Hands off the controller while a game is in front" (on unless unticked) holds it the same way for
+  games that never open the pipe, but not while any client is connected.
 
 What WinSense writes when it is not held, so you can judge whether to release it: every trigger or
 rumble change is one output report that sets both triggers (an `off` trigger included) and the
 whole rumble state. A report with both motors at 0 carries no rumble bits, which stops any classic
 rumble and hands the grips back to haptics. Lights ride in the same report. Haptic tones and game
 sound as haptics are report 0x32 over Bluetooth, sounds report 0x35.
+
+### Keeping couch mode out of the way
+
+Needs a WinSense whose `hello` caps list `couch`.
+
+```
+couch hold
+couch release
+```
+
+- `couch hold`: couch mode stops acting (no cursor, keys, clicks or on-screen keyboard) while your
+  connection holds, as if a game were in front. Use it for a full-screen mode of your own that is
+  driven with the controller. The tray tick and a pause by hand are left as they were, and the
+  tray menu shows "Couch mode waits: a program asked for the controller".
+- `couch release`, or closing your connection (also when your program crashes): couch mode acts
+  again, exactly as before. If couch mode was off, nothing changes either way.
+- Several clients can hold at once; couch mode comes back once all have let go.
+- It does not touch what WinSense sends to the controller: for that, use `release`.
 
 ### Timing and stop
 

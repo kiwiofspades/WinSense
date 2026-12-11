@@ -25,7 +25,7 @@ const DRY_PIPE: &str = r"\\.\pipe\WinSense-dry";
 const MAX_LINE: usize = 256;
 /// The protocol's version, raised when a word changes meaning; new words show up in `CAPS`.
 const PROTO: u32 = 1;
-const CAPS: &str = "triggers,curve,rumble,haptic,stream,lights,players,sound,release,events,ack";
+const CAPS: &str = "triggers,curve,rumble,haptic,stream,lights,players,sound,release,events,ack,couch";
 /// Lines waiting for a `hello` client that does not read: past this many, events are dropped.
 const BACKLOG: usize = 64;
 const FLASH: u64 = 150;
@@ -51,6 +51,8 @@ enum Out {
     Clip(u8),
     /// `release` / `reclaim` (`set_hold`).
     Hold(u32, bool),
+    /// `couch hold` / `couch release` (`couch::hold`).
+    Couch(u32, bool),
     /// A client stream opens, brings a block, or closes (`feed`).
     Stream(u32, Sv),
 }
@@ -61,6 +63,12 @@ static DRY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(f
 fn send(m: Out) {
     let m = match m {
         Out::Hold(id, on) => return set_hold(id, on),
+        Out::Couch(id, on) => {
+            if DRY.load(std::sync::atomic::Ordering::Relaxed) {
+                println!("dry couch {} by {id}", if on { "hold" } else { "release" });
+            }
+            return crate::couch::hold(id, on);
+        }
         Out::Stream(id, s) => return feed(id, s),
         m => m,
     };
@@ -78,7 +86,7 @@ fn send(m: Out) {
         let _ = match m {
             Out::Worker(m) => tx.send(m).is_ok(),
             Out::Haptic(h) => haptic.send(h).is_ok(),
-            Out::Clip(_) | Out::Hold(..) | Out::Stream(..) => true,
+            Out::Clip(_) | Out::Hold(..) | Out::Couch(..) | Out::Stream(..) => true,
         };
     }
 }
@@ -417,6 +425,8 @@ struct Line {
     sound: Option<u8>,
     /// `release` (true) / `reclaim` (false): hand the controller to a game, or take it back.
     hold: Option<bool>,
+    /// `couch hold` (true) / `couch release` (false): keep couch mode quiet while this client wants it.
+    couch: Option<bool>,
     /// `hello` (false) / `hello ack` (true): write events (and an `ok` per line) back.
     hello: Option<bool>,
     /// `haptic stream`: the rest of the connection is 64-byte blocks of samples.
@@ -424,7 +434,7 @@ struct Line {
 }
 
 /// Every word that can start a part, so a refusal can tell "unknown" from "bad".
-const WORDS: [&str; 14] = ["stop", "release", "reclaim", "hello", "rumble", "haptic", "light", "players", "flash", "sound", "for", "l2", "r2", "both"];
+const WORDS: [&str; 15] = ["stop", "release", "reclaim", "couch", "hello", "rumble", "haptic", "light", "players", "flash", "sound", "for", "l2", "r2", "both"];
 
 /// Err (why) when anything on the line is unknown or out of range: a bad value never reaches a
 /// controller. The reason goes to `hello` clients as `err <n> <why>`.
@@ -457,6 +467,14 @@ fn part(words: &[&str], i: usize, out: &mut Line, flash: &mut bool) -> Option<us
         "release" | "reclaim" => {
             out.hold = Some(words[i] == "release");
             i + 1
+        }
+        "couch" => {
+            out.couch = Some(match *words.get(i + 1)? {
+                "hold" => true,
+                "release" => false,
+                _ => return None,
+            });
+            i + 2
         }
         "hello" => {
             let ack = words.get(i + 1) == Some(&"ack");
@@ -537,6 +555,7 @@ fn serve(id: u32, mut r: impl BufRead, out: &impl Fn(Out), talk: &impl Fn(Option
     let (mut steady, mut owns) = (OFF, false);
     let (mut glow, mut lit): (crate::ds::Glow, bool) = ((None, None), false); // lasting lights, and whether this mod ever set any
     let mut holds = false; // this connection holds the controller for a game (`release`)
+    let mut couch = false; // this connection keeps couch mode quiet (`couch hold`)
     let (mut hello, mut ack, mut n) = (false, false, 0u32); // writes back only after `hello`; line count
     let mut buf = Vec::new();
     loop {
@@ -574,6 +593,10 @@ fn serve(id: u32, mut r: impl BufRead, out: &impl Fn(Out), talk: &impl Fn(Option
         if let Some(on) = l.hold.filter(|&on| on != holds) {
             holds = on;
             out(Out::Hold(id, on));
+        }
+        if let Some(on) = l.couch.filter(|&on| on != couch) {
+            couch = on;
+            out(Out::Couch(id, on));
         }
         let released = crate::ui::RELEASED.load(std::sync::atomic::Ordering::Relaxed);
         if l.stop || l.haptic.is_some() && !released {
@@ -656,6 +679,9 @@ fn serve(id: u32, mut r: impl BufRead, out: &impl Fn(Out), talk: &impl Fn(Option
     }
     if holds {
         out(Out::Hold(id, false)); // a game that quits or crashes gives the controller back
+    }
+    if couch {
+        out(Out::Couch(id, false)); // a client that quits or crashes cannot leave couch mode stuck quiet
     }
     talk(None);
 }
@@ -1077,6 +1103,8 @@ stop"), [&hi, "ok 2", "ok 3", "err 4 unknown nope", "ok 5", "(end)"]);
         assert_eq!(run(&long), [w(Msg::Mod(7, Some((vib, vib, [0, 0])))), w(Msg::Mod(7, None))], "an over-long line is dropped whole");
         use crate::audio::Side;
         assert_eq!(run("hit\nhaptic right 80 50 for 300"), [hit(), Out::Haptic(Some((Side::Right, 80, 50, 300))), w(Msg::Tone(Duration::from_millis(450))), w(Msg::Pulse(OFF, Duration::ZERO)), Out::Haptic(None), w(Msg::Tone(Duration::ZERO))], "a tone alone leaves the hit's pulse in place (its motors rest during the tone)");
+        assert_eq!(run("couch hold\ncouch hold\ncouch release\ncouch hold"), [Out::Couch(7, true), Out::Couch(7, false), Out::Couch(7, true), Out::Couch(7, false)], "couch held once, and let go when the client goes");
+        assert!(parse("couch").is_none() && parse("couch off").is_none());
         assert_eq!(run("release\nrelease\nreclaim\nrelease hit"), [Out::Hold(7, true), Out::Hold(7, false), Out::Hold(7, true), hit(), w(Msg::Pulse(OFF, Duration::ZERO)), Out::Hold(7, false)], "a client holds once, and gives the controller back when it goes");
         assert_eq!(parse("Release"), Some(Line { hold: Some(true), ..Default::default() }));
         assert_eq!(parse("reclaim beam").map(|l| l.hold), Some(Some(false)));

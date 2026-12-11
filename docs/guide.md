@@ -4,12 +4,12 @@ WinSense runs in the tray. Click its icon (left or right button) to open the men
 through the menu from top to bottom, then covers Bluetooth, voice commands, the controller's
 sounds and the test commands.
 
-On from the start: the touchpad mouse, voice commands on hold-Mute, the mod port, the low-battery
-balloon and the daily update check. Off until you tick them: couch mode, game sound as haptics,
-the mute light, the notification buzz, "Hands off the controller while a game is in front", turn
-off when idle and start with Windows.
+On from the start: voice commands on hold-Mute, the mod port, the low-battery balloon, the daily
+update check and "Hands off the controller while a game is in front". Off until you turn them on:
+the touchpad mouse, couch mode, the virtual Xbox controller, game sound as haptics, the mute light,
+the notification buzz, turn off when idle and start with Windows.
 WinSense remembers those ticks (per Windows user, under `HKEY_CURRENT_USER\Software\WinSense`).
-The touchpad mouse is on again each time WinSense starts.
+The touchpad mouse is off again each time WinSense starts.
 
 ## The tray menu
 
@@ -50,10 +50,9 @@ WinSense switches off whatever it set when you close the screen or quit.
 
 ### Touchpad mouse
 
-Ticks or unticks the touchpad mouse; it is ticked when WinSense starts. On the cable it works at
-once. Over Bluetooth it starts working after you press the touchpad down and keep it down, finger
-still, for about 0.6 seconds, and a chime from the controller's speaker confirms it. After that the
-same long press switches it off and on.
+Ticks or unticks the touchpad mouse; it is off when WinSense starts. Pressing the touchpad down
+and keeping it down, finger still, for about 0.6 seconds does the same; over Bluetooth a chime from
+the controller's speaker confirms it.
 
 While it is on:
 
@@ -82,10 +81,14 @@ For using the PC from the sofa with the controller alone:
 
 Couch mode keeps out of games by itself. It goes quiet while the program in front reads a
 controller itself (it has one open, or uses XInput, DirectInput or GameInput), while a fullscreen
-program that is not part of Windows or a browser is in front, and while the program in front runs
-as administrator (keys could not reach it anyway). It does not matter where a program is
+program that is not part of Windows, a browser, a video player (VLC, mpv and the like) or a
+desktop app such as Discord is in front, and while the program in front runs as administrator (keys
+could not reach it anyway). Browsers, video players and those desktop apps count only while they
+hold a controller open. It does not matter where a program is
 installed. For a windowed game it cannot detect, hold **Create** for one second on the desktop to
 pause couch mode. Do the same to start it again. Holding Create inside a game does not pause it.
+A program can also ask couch mode to wait over the mod port, for example a launcher's own
+controller-driven full-screen mode; couch mode comes back when that program lets go or closes.
 
 When couch mode is ticked but waiting, the tray menu says why in a grey line, for example "Couch
 mode waits: game.exe reads the controller" or "Couch mode paused". Unticking and ticking it again
@@ -148,7 +151,17 @@ While a game is in front (the same test as couch mode), WinSense sends nothing a
 controller: no trigger effects, rumble, lights, haptics or sounds. Use it for games that drive the
 DualSense themselves, so the two do not fight. Within a second of the game leaving the front,
 WinSense sends its own state again (only if it had sent anything before, or something asked for a
-change meanwhile). Off unless ticked. New in 0.18.0.
+change meanwhile). It does not hold while a mod is connected to the mod port or game sound as
+haptics is ticked. On unless unticked. New in 0.18.0.
+
+### Virtual Xbox controller (XInput)
+
+Plugs in a virtual Xbox 360 controller that follows the DualSense, for games that only read Xbox
+controllers. A game's rumble on it reaches the DualSense. Needs ViGEmBus (version 1.22.0); if it
+is missing, a balloon says so and the item stays unticked. While it is ticked, Hands off does not
+apply, so the game's rumble keeps working. Off unless ticked; WinSense remembers it. Over Bluetooth,
+turning it on switches the controller to the long report (see "Bluetooth and the long report"). A
+game that also reads the DualSense itself, or through Steam, sees two controllers.
 
 ### Turn controller off
 
@@ -248,7 +261,7 @@ list. The ones that write to the controller refuse while the tray runs.
 | Command | Does |
 |---|---|
 | `winsense look 10` | Lists DualSense controllers and prints their input for 10 seconds. Sends nothing. |
-| `winsense ui` | The trigger test screen on its own. `--pad` also plugs in a virtual Xbox 360 pad (needs ViGEmBus). |
+| `winsense ui` | The trigger test screen on its own. `--pad` also plugs in the virtual Xbox controller (needs ViGEmBus). |
 | `winsense trigger r2 resist 3 8` | Sets one trigger effect. End with `winsense trigger both off`. |
 | `winsense rumble 200 0 1000` | Rumbles the left motor for one second. |
 | `winsense haptic left 80 50 1500` | An 80 Hz tone at half strength in the left grip for 1.5 seconds. |

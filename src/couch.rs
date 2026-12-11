@@ -30,6 +30,22 @@ pub const ACTING: u8 = 1;
 pub const QUIET: u8 = 2;
 pub const PAUSED: u8 = 3;
 pub static IN_FRONT: Mutex<String> = Mutex::new(String::new());
+/// Mod-port connections that asked couch mode to keep quiet (`couch hold`), e.g. a launcher's
+/// controller-driven full-screen mode. The tray's tick and a hand pause are left as they are.
+static HELD: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+pub fn hold(id: u32, on: bool) {
+    let mut h = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    h.retain(|&x| x != id);
+    if on {
+        h.push(id);
+    }
+}
+
+fn held() -> bool {
+    !HELD.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
 /// Voice said "couch mode on" while it already was: start afresh (this lifts a pause).
 pub static FRESH: AtomicBool = AtomicBool::new(false);
 
@@ -285,6 +301,8 @@ pub enum Quiet {
     /// Windows will not let WinSense look inside it (run as administrator, or protected by
     /// anti-cheat). Keys could not reach an administrator's window anyway.
     Closed,
+    /// A program asked over the mod port (`couch hold`), e.g. a launcher's controller-driven mode.
+    Asked,
 }
 
 /// What the tray's grey line says after "Couch mode waits: ".
@@ -294,12 +312,51 @@ pub fn reason(q: Quiet, exe: &str) -> String {
         Quiet::Reads => format!("{exe} reads the controller"),
         Quiet::Fullscreen => format!("{exe} is full screen"),
         Quiet::Closed => format!("{exe} cannot be looked into"),
+        Quiet::Asked => "a program asked for the controller".into(),
     }
 }
 
 /// Browsers: a fullscreen video still wants Escape and the cursor, and a page that once used the
 /// gamepad leaves XInput loaded for good, so only a controller they hold open right now counts.
 const BROWSERS: &[&str] = &["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "zen.exe"];
+/// Media players: fullscreen video still wants couch navigation and media controls unless the player
+/// itself actively holds a controller handle open (`Quiet::Reads`). Not TV-style apps driven with a
+/// controller (Kodi, Plex HTPC, Jellyfin, Stremio): they may read it without holding a handle.
+const MEDIA_PLAYERS: &[&str] = &[
+    "vlc.exe",
+    "mpv.exe",
+    "mpc-hc.exe",
+    "mpc-hc64.exe",
+    "mpc-be.exe",
+    "mpc-be64.exe",
+    "potplayermini.exe",
+    "potplayermini64.exe",
+    "wmplayer.exe",
+    "microsoft.media.player.exe",
+    "video.ui.exe",
+    "plex.exe",
+    "powerdvd.exe",
+];
+/// Desktop / Electron / Chromium apps that load xinput1_4.dll via Chromium's Gamepad API or use
+/// frameless maximized windows without being games: exempt from DLL-only and fullscreen checks
+/// (only an open controller handle pauses couch mode). Not steamwebhelper.exe: fullscreen it is
+/// Big Picture, a controller UI. More names: `couch_exempt.txt` next to winsense.exe (`local_exempt`).
+const DESKTOP_APPS: &[&str] = &[
+    "code.exe",
+    "cursor.exe",
+    "discord.exe",
+    "discordptb.exe",
+    "discordcanary.exe",
+    "spotify.exe",
+    "obsidian.exe",
+    "slack.exe",
+    "notion.exe",
+    "telegram.exe",
+    "whatsapp.exe",
+    "windowsterminal.exe",
+    "powershell.exe",
+    "pwsh.exe",
+];
 /// Modules only a controller reader loads (prefixes, lower case). Checked across all running
 /// processes of one machine: xinput and dinput8 were only in steam.exe, XboxService and WinSense,
 /// gameinput only in Xbox services. hid.dll, SDL and Windows.Gaming.Input are no sign: Explorer,
@@ -318,7 +375,7 @@ pub fn quiet_for(fullscreen: bool, exe: &str, reads: Option<bool>) -> Option<Qui
     match reads {
         None => Some(Quiet::Closed),
         Some(true) => Some(Quiet::Reads),
-        Some(false) if fullscreen && !browser(&exe) => Some(Quiet::Fullscreen),
+        Some(false) if fullscreen && !couch_exempt(&exe) => Some(Quiet::Fullscreen),
         _ => None,
     }
 }
@@ -329,6 +386,33 @@ fn file_name(exe: &str) -> &str {
 
 fn browser(exe: &str) -> bool {
     BROWSERS.contains(&file_name(exe).to_lowercase().as_str())
+}
+
+fn media_player(exe: &str) -> bool {
+    MEDIA_PLAYERS.contains(&file_name(exe).to_lowercase().as_str())
+}
+
+fn desktop_app(exe: &str) -> bool {
+    let name = file_name(exe).to_lowercase();
+    DESKTOP_APPS.contains(&name.as_str()) || local_exempt().contains(&name)
+}
+
+/// Extra exe names treated like DESKTOP_APPS, one per line (`#` starts a comment), from
+/// `couch_exempt.txt` beside winsense.exe. Read once; a local file, never shipped.
+fn local_exempt() -> &'static [String] {
+    static L: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    L.get_or_init(|| {
+        let file = std::env::current_exe().ok().map(|p| p.with_file_name("couch_exempt.txt"));
+        file.and_then(|f| std::fs::read_to_string(f).ok()).map(|s| exempt_names(&s)).unwrap_or_default()
+    })
+}
+
+fn exempt_names(text: &str) -> Vec<String> {
+    text.lines().map(|l| l.split('#').next().unwrap_or("").trim().to_lowercase()).filter(|l| !l.is_empty()).collect()
+}
+
+fn couch_exempt(exe: &str) -> bool {
+    browser(exe) || media_player(exe) || desktop_app(exe)
 }
 
 /// The Windows folder ("c:\windows\") and WinSense's own path, lower case.
@@ -399,7 +483,7 @@ pub(crate) fn front() -> (Option<Quiet>, String) {
             // be looked into" for as long as that program stays in front, and is not tried again
             // (its thread is left waiting, one per such program).
             let (tx, rx) = std::sync::mpsc::channel();
-            let (pid, browser) = (s.pid, browser(&s.exe));
+            let (pid, browser) = (s.pid, couch_exempt(&s.exe));
             std::thread::spawn(move || tx.send(look::reads(pid, browser)));
             rx.recv_timeout(Duration::from_millis(500)).unwrap_or_else(|_| {
                 s.stuck = true;
@@ -750,7 +834,13 @@ impl Runner {
             self.c = Couch::held(s.buttons);
         }
         // A dry run acts on nothing, so it asks nothing.
-        let (quiet, exe) = if self.dry { (None, String::new()) } else { front() };
+        let (quiet, exe) = if held() {
+            (Some(Quiet::Asked), String::new())
+        } else if self.dry {
+            (None, String::new())
+        } else {
+            front()
+        };
         if let Some(q) = quiet
             && self.told.as_ref().is_none_or(|t| t.0 != q || t.1 != exe)
         {
@@ -988,6 +1078,15 @@ mod tests {
         assert_eq!(q(false, r"C:\Tools\elevated.exe", None), Some(Closed), "run as administrator: keys could not reach it anyway");
         assert_eq!(q(false, "", None), Some(Closed));
         assert_eq!(q(false, r"C:\Program Files\Notepad++\notepad++.exe", Some(false)), None);
+        // Media players and desktop apps: fullscreen alone does not make it quiet, holding the pad does.
+        assert_eq!(q(true, r"C:\Program Files\VideoLAN\VLC\vlc.exe", Some(false)), None, "a fullscreen film in VLC");
+        assert_eq!(q(true, r"C:\Tools\MPV.EXE", Some(false)), None, "names in any case");
+        assert_eq!(q(false, r"C:\Program Files\VideoLAN\VLC\vlc.exe", Some(true)), Some(Reads), "a player holding the pad");
+        assert_eq!(q(true, r"C:\Users\a\AppData\Local\Discord\app-1.0\Discord.exe", Some(false)), None, "a frameless desktop app");
+        assert_eq!(q(true, r"C:\Users\a\AppData\Local\Discord\app-1.0\Discord.exe", Some(true)), Some(Reads));
+        assert!(couch_exempt(r"C:\x\chrome.exe") && couch_exempt(r"C:\x\vlc.exe") && couch_exempt(r"C:\x\Code.exe"));
+        assert!(!couch_exempt(r"C:\x\steamwebhelper.exe") && !couch_exempt(r"D:\Games\game.exe"));
+        assert_eq!(exempt_names("App.exe\r\n  # note\n\nother.exe # why\n"), vec!["app.exe", "other.exe"]);
         assert_eq!(reason(Reads, "game.exe"), "game.exe reads the controller");
         assert_eq!(reason(Closed, ""), "the program in front cannot be looked into");
     }
@@ -1020,7 +1119,7 @@ mod tests {
                 let pid = look::owner(h);
                 let (exe, full) = look::window(h, pid);
                 let t = Instant::now();
-                let reads = look::reads(pid, browser(&exe));
+                let reads = look::reads(pid, couch_exempt(&exe));
                 println!("{pid:6} {:28} full {full:5} reads {reads:?} in {:?}: {:?}", file_name(&exe), t.elapsed(), quiet_for(full, &exe, reads));
             }
             1
@@ -1031,6 +1130,9 @@ mod tests {
         // Processes with no window of their own (steam.exe, the tray): PROBE_PID=1,2,3
         for pid in std::env::var("PROBE_PID").unwrap_or_default().split(',').filter_map(|p| p.parse().ok()) {
             println!("{pid:6} reads {:?}, by handles alone {:?}", look::reads(pid, false), look::reads(pid, true));
+            let exe = look::window(std::ptr::null_mut(), pid).0;
+            let reads = look::reads(pid, couch_exempt(&exe));
+            println!("       {} if fullscreen: {:?}", file_name(&exe), quiet_for(true, &exe, reads));
             let cpu = || unsafe {
                 use windows_sys::Win32::System::Threading::*;
                 let (mut a, mut b, mut k, mut u) = std::mem::zeroed();
